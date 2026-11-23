@@ -469,20 +469,44 @@ export const TV2 = `
   // Next market holiday inside the reporting month, if it has not passed. Same
   // chip anatomy as the deadlines, but the sub-line names the day rather than
   // counting down to it — "why is the office shut" beats "in 14 days".
+  // Office closures that are NOT market holidays: the floor is shut but loans
+  // can still fund, so these are shown on the board and deliberately kept OUT
+  // of HOLIDAYS. fdays() reads HOLIDAYS alone, so the funding-day count, the
+  // days-remaining figure and the pace maths are all unchanged by anything
+  // added here.
+  var CLOSED_DAYS={'2026-11-27':'Thanksgiving Holiday'};
+  function closedName(k){ return CLOSED_DAYS[k] || HOLIDAYS[k]; }
+  function isClosed(k){ return (k in CLOSED_DAYS) || (k in HOLIDAYS); }
+  // The earliest closed day left in the month, plus every closed day running
+  // straight on from it. A two-day shutdown is one chip reading the whole span
+  // rather than a chip for the 26th that only mentions the 27th once the 26th
+  // has gone.
   function holNext(){
-    var best=null, pre=y+'-'+String(m+1).padStart(2,'0');
-    for(var k in HOLIDAYS){
-      if(k.slice(0,7)!==pre || dlDays(k)<0) continue;
-      if(!best || k<best) best=k;
+    var best=null, pre=y+'-'+String(m+1).padStart(2,'0'), k;
+    for(k in HOLIDAYS){    if(k.slice(0,7)===pre && dlDays(k)>=0 && (!best||k<best)) best=k; }
+    for(k in CLOSED_DAYS){ if(k.slice(0,7)===pre && dlDays(k)>=0 && (!best||k<best)) best=k; }
+    if(!best) return null;
+    var end=best, d=dlDate(best);
+    for(var i=0;i<14;i++){
+      d.setDate(d.getDate()+1);
+      var nk=ymd(d);
+      if(!isClosed(nk)) break;
+      end=nk;
     }
-    return best;
+    return {start:best, end:end};
   }
-  function holChip(key){
-    var n=dlDays(key), d=dlDate(key);
-    var txt=MONTHS[d.getMonth()].slice(0,3)+' '+d.getDate();
+  function holChip(run){
+    var n=dlDays(run.start), a=dlDate(run.start), b=dlDate(run.end);
+    function lbl(d){ return MONTHS[d.getMonth()].slice(0,3)+' '+d.getDate(); }
+    var one=run.start===run.end;
+    var txt = one ? lbl(a)
+      : (a.getMonth()===b.getMonth() ? lbl(a)+'-'+b.getDate() : lbl(a)+' - '+lbl(b));
+    // Highlighted while the shutdown is actually on, which for a span means any
+    // day from the first to the last — not only the morning it starts.
+    var live = n<=0 && dlDays(run.end)>=0;
     return '<div class="d cl"><div class="k">CLOSED</div>'
-      +'<div class="v tnum'+(n===0?' now':'')+'">'+(n===0?'TODAY':txt)+'</div>'
-      +'<div class="s">'+HOLIDAYS[key]+'</div></div>';
+      +'<div class="v tnum'+(live?' now':'')+'">'+((one&&n===0)?'TODAY':txt)+'</div>'
+      +'<div class="s">'+closedName(run.end)+'</div></div>';
   }
   // Chips run in date order, so whatever lands first in the month reads first.
   // Fixed positions would have put a Labor Day on the 7th to the right of a CD
@@ -491,7 +515,7 @@ export const TV2 = `
   if(_dl.cd)   chips.push({d:_dl.cd,   h:dlChip('CD DEADLINE','cd',_dl.cd)});
   if(_dl.resc) chips.push({d:_dl.resc, h:dlChip('RESCISSION','rs',_dl.resc)});
   var _hol=holNext();
-  if(_hol)     chips.push({d:_hol, h:holChip(_hol)});
+  if(_hol)     chips.push({d:_hol.start, h:holChip(_hol)});
   chips = chips.filter(function(c){ return c.h; }).sort(function(a,b){ return a.d<b.d?-1:(a.d>b.d?1:0); });
   var dlBlock = chips.length
     ? '<div class="tv2dl">'+chips.map(function(c){ return c.h; }).join('')+'</div>' : '';

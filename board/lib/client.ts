@@ -185,14 +185,31 @@ export const CLIENT = `
   var dlEntries=[];
   if(_dl.cd   && dlLive(_dl.cd))   dlEntries.push({d:_dl.cd,   h:dlBadge('CD','dl-cd',_dl.cd)});
   if(_dl.resc && dlLive(_dl.resc)) dlEntries.push({d:_dl.resc, h:dlBadge('Rescission','dl-resc',_dl.resc)});
-  // Market holiday in this month, named, so a missing funding day is explained.
+  // Office closures that are NOT market holidays: the floor is shut but loans
+  // can still fund, so these display only and are kept out of HOLIDAYS, which
+  // is what fundingDays() counts against. Pace and the funding-day figures are
+  // untouched by anything added here.
+  var CLOSED_DAYS={'2026-11-27':'Thanksgiving Holiday'};
+  // Closed days in this month, named, shown as a span so a two-day shutdown
+  // reads as one entry.
   (function(){
-    var pre=y+'-'+String(m+1).padStart(2,'0'), best=null;
-    for(var k in HOLIDAYS){ if(k.slice(0,7)!==pre) continue; if(!dlLive(k)) continue;
-      if(!best || k < best) best=k; }
-    if(best) dlEntries.push({d:best, h:'<span class="dl-lbl">Closed</span> <span class="dl-closed'
-      +(dlToday(best)?' dl-today':'')+'">'+(dlToday(best)?'Today':fmtDL(best))
-      +'</span> <span class="dl-holname">'+HOLIDAYS[best]+'</span>'});
+    var pre=y+'-'+String(m+1).padStart(2,'0'), best=null, k;
+    function isClosed(key){ return (key in CLOSED_DAYS) || (key in HOLIDAYS); }
+    for(k in HOLIDAYS){    if(k.slice(0,7)===pre && dlLive(k) && (!best||k<best)) best=k; }
+    for(k in CLOSED_DAYS){ if(k.slice(0,7)===pre && dlLive(k) && (!best||k<best)) best=k; }
+    if(!best) return;
+    var end=best, p=best.split('-'), d=new Date(+p[0],+p[1]-1,+p[2]);
+    for(var i=0;i<14;i++){
+      d.setDate(d.getDate()+1);
+      var nk=ymd(d);
+      if(!isClosed(nk)) break;
+      end=nk;
+    }
+    var one=best===end;
+    var txt=one ? fmtDL(best) : fmtDL(best)+'-'+(+end.split('-')[2]);
+    dlEntries.push({d:best, h:'<span class="dl-lbl">Closed</span> <span class="dl-closed'
+      +(dlToday(best)?' dl-today':'')+'">'+((one&&dlToday(best))?'Today':txt)
+      +'</span> <span class="dl-holname">'+(CLOSED_DAYS[end]||HOLIDAYS[end])+'</span>'});
   })();
   dlEntries.sort(function(a,b){ return a.d<b.d?-1:(a.d>b.d?1:0); });
   var dlParts=dlEntries.map(function(e){ return e.h; });
