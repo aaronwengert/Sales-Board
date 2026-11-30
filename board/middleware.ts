@@ -13,8 +13,12 @@ import { pinToken, AUTH_COOKIE } from "@/lib/pin";
 // routes reject unauthorized callers themselves rather than deferring to this.
 // /api/metrics is excluded for the same reason: Mission Control calls it server
 // to server with the METRICS_KEY header, and the route rejects anyone without it.
+// /api/email is excluded for the same reason: Mission Control edits the mail
+// settings through it with the EMAIL_KEY header. That route checks the PIN
+// cookie OR that key on BOTH verbs — its GET returns recipient addresses, so
+// it must never be reachable unauthenticated. The /email PAGE stays gated here.
 export const config = {
-  matcher: ["/((?!api/unlock|api/report|api/digest|api/metrics|unlock|_next/static|_next/image|favicon.ico|logo.png).*)"],
+  matcher: ["/((?!api/unlock|api/report|api/digest|api/metrics|api/email|unlock|_next/static|_next/image|favicon.ico|logo.png).*)"],
 };
 
 export async function middleware(req: NextRequest) {

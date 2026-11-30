@@ -1,17 +1,71 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { readEmailCfg, writeEmailCfg, storeConfigured, addrs } from "@/lib/emailcfg";
+import { pinToken, AUTH_COOKIE } from "@/lib/pin";
 
 export const dynamic = "force-dynamic";
 
-// Behind the same PIN gate as the rest of the board (see middleware.ts), so
-// anyone who can open /email can post to it.
+/*
+ * GET  /api/email   -> { ok, configured, daily:{to,hours}, weekly:{to}, last?, by?, at? }
+ * POST /api/email   -> same shape back, after writing
+ *
+ * Two callers, two credentials:
+ *
+ *   1. The board's own /email screen, which arrives with the PIN cookie. That
+ *      is how it has always worked and nothing about it changes.
+ *   2. Mission Control, server to server, with `x-api-key: <EMAIL_KEY>` — the
+ *      same arrangement as /api/metrics, except this one can write, so it gets
+ *      a key of its own rather than borrowing the read-only METRICS_KEY.
+ *
+ * This route is excluded from the PIN middleware (see middleware.ts) because a
+ * server has no cookie and would be redirected to /unlock. That means the check
+ * below is the ONLY thing protecting it, on GET as well as POST: the response
+ * carries employee email addresses, so an unauthenticated GET would leak them.
+ *
+ * No CORS headers, deliberately. Mission Control calls this from its own server
+ * so the key never reaches a browser; a key sitting in client-side JavaScript
+ * would be readable by anyone with the page open.
+ */
 
-export async function GET() {
-  const cfg = await readEmailCfg();
-  return NextResponse.json({ ok: true, configured: storeConfigured(), ...cfg });
+/** Constant-time compare, so the key can't be guessed one character at a time. */
+function keyMatches(sent: string, expected: string): boolean {
+  if (sent.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sent.length; i++) diff |= sent.charCodeAt(i) ^ expected.charCodeAt(i);
+  return diff === 0;
 }
 
-export async function POST(req: Request) {
+async function authorized(req: NextRequest): Promise<boolean> {
+  const pin = process.env.BOARD_PIN;
+  // Mirrors middleware.ts: with no PIN configured the board has no gate at all,
+  // and this route must not become the single exception that locks itself out
+  // of a fresh deploy.
+  if (!pin) return true;
+
+  const cookie = req.cookies.get(AUTH_COOKIE)?.value;
+  if (cookie && cookie === (await pinToken(pin))) return true;
+
+  // An unset EMAIL_KEY disables the key path rather than opening it. /email
+  // keeps working on the cookie; only the cross-app caller is turned away.
+  const expected = process.env.EMAIL_KEY || "";
+  if (expected && keyMatches(req.headers.get("x-api-key") || "", expected)) return true;
+
+  return false;
+}
+
+const DENIED = NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 });
+
+export async function GET(req: NextRequest) {
+  if (!(await authorized(req))) return DENIED;
+  const cfg = await readEmailCfg();
+  return NextResponse.json(
+    { ok: true, configured: storeConfigured(), ...cfg },
+    { headers: { "cache-control": "no-store" } },
+  );
+}
+
+export async function POST(req: NextRequest) {
+  if (!(await authorized(req))) return DENIED;
+
   if (!storeConfigured()) {
     return NextResponse.json(
       { ok: false, error: "No Blob store connected. Create one in Vercel and link it to this project." },
@@ -37,7 +91,7 @@ export async function POST(req: Request) {
   }
 
   // `last` is the board's own record of what the mailer collected, not
-  // something the screen gets to rewrite.
+  // something a caller gets to rewrite.
   const cur = await readEmailCfg();
   const next = {
     daily: { to: daily, hours },
