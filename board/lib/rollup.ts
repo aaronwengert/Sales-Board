@@ -25,7 +25,8 @@ import { computeBoard, type BoardData, type Channel } from "./board";
 import { digestTeams } from "./digest";
 import type { DayRoll, WeekTeam, WeekAE } from "./weekly";
 import { readEntries, namesOn } from "./ooo";
-import { listAllCsvs, driveDownload, FOLDERS } from "./fetch";
+import { listAllCsvs, listCsvsOn, oooOn, driveDownload, FOLDERS } from "./fetch";
+import { readRoster } from "./titles";
 
 type DFile = { id: string; name: string; modifiedTime: string; size?: number };
 
@@ -292,4 +293,42 @@ export function rangeLabel(from: string, to: string): string {
   return mon(a) === mon(b)
     ? `${mon(a)} ${a.getDate()} \u2013 ${b.getDate()}`
     : `${mon(a)} ${a.getDate()} \u2013 ${mon(b)} ${b.getDate()}`;
+}
+
+/** The board exactly as it stood at the close of one past Arizona day — the
+ *  same files the 5pm board read, the same computeBoard, the absences booked
+ *  for that day. Feeds /api/metrics?date=, which is how Mission Control fills
+ *  its AE daily-activity history (projections app, lib/metrics-history.ts).
+ *
+ *  Null when the day has no production file at all (a weekend, a holiday, or
+ *  before the archive starts in mid-July 2026): there is no board to replay.
+ *  A missing calls or tickets file is NOT null — the board comes back with
+ *  callsPending / tixPending set, so the caller can tell a gap from a zero. */
+export async function replayBoard(day: string, channel: Channel = "wholesale"): Promise<BoardData | null> {
+  const [prodFiles, callFiles, tixFiles, ooo, roster] = await Promise.all([
+    listCsvsOn(FOLDERS.prod, day),
+    listCsvsOn(FOLDERS.calls, day),
+    listCsvsOn(FOLDERS.tickets, day),
+    oooOn(day).catch(() => [] as string[]),
+    readRoster().catch(() => ({ titles: {}, departed: {} } as { titles: Record<string, string>; departed: Record<string, string> })),
+  ]);
+  const prodF = lastPerDay(prodFiles.filter((f) => /Sales Board/i.test(f.name)), [day])[day];
+  if (!prodF) return null;
+  const callF = lastPerDay(callFiles.filter((f) => /users[^a-z0-9]*summary/i.test(f.name)), [day])[day];
+  const tixF = fullestPerDay(tixFiles, [day])[day];
+  const [prodCsv, callsCsv, tixCsv] = await Promise.all([
+    driveDownload(prodF.id),
+    callF ? driveDownload(callF.id).catch(() => null) : Promise.resolve(null),
+    tixF ? driveDownload(tixF.id).catch(() => null) : Promise.resolve(null),
+  ]);
+  if (!prodCsv.includes("Lender Account Executive Name")) return null;
+  const tixOk = !!tixCsv && tixCsv.includes("User Name");
+  // Someone marked as having left still worked the days before they left.
+  const departed = Object.entries(roster.departed || {})
+    .filter(([, on]) => !on || String(on) <= day)
+    .map(([name]) => name);
+  return computeBoard(
+    prodCsv, callsCsv, !!callsCsv, "replay", "replay", channel, tixOk ? tixCsv : null, tixOk, ooo,
+    { asOf: azNoon(day), titles: roster.titles || {}, departed },
+  );
 }

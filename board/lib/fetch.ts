@@ -73,7 +73,34 @@ export async function listAllCsvs(folderId: string, max = 1200): Promise<DFile[]
   return out;
 }
 
-export { download as driveDownload, azDateStr as azDayOf };
+export { download as driveDownload, azDateStr as azDayOf, fetchOOO as oooOn };
+
+/** Every CSV in a folder written on one Arizona day (YYYY-MM-DD), newest first.
+ *  Arizona has no daylight saving, so its day is always 07:00Z to 07:00Z. Asking
+ *  Drive for just that window keeps a replay of a day in September as cheap as
+ *  one from yesterday — no paging back through months of half-hourly files. */
+export async function listCsvsOn(folderId: string, day: string): Promise<DFile[]> {
+  const [y, m, d] = day.split("-").map(Number);
+  const start = new Date(Date.UTC(y, m - 1, d, 7)).toISOString();
+  const end = new Date(Date.UTC(y, m - 1, d + 1, 7)).toISOString();
+  const out: DFile[] = [];
+  let pageToken: string | undefined;
+  do {
+    const res: any = await client().files.list({
+      q: `'${folderId}' in parents and trashed = false and (mimeType = 'text/csv' or name contains '.csv')`
+        + ` and modifiedTime >= '${start}' and modifiedTime < '${end}'`,
+      fields: "nextPageToken, files(id,name,modifiedTime,size)",
+      orderBy: "modifiedTime desc",
+      pageSize: 200,
+      pageToken,
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
+    });
+    for (const f of res.data.files || []) out.push({ id: f.id, name: f.name, modifiedTime: f.modifiedTime || "", size: Number(f.size) || 0 });
+    pageToken = res.data.nextPageToken || undefined;
+  } while (pageToken && out.length < 1000);
+  return out;
+}
 export const FOLDERS = { prod: POWERBI, calls: CALLS, tickets: TICKETS };
 export function driveReady() { return hasCreds(); }
 
@@ -196,8 +223,8 @@ async function oooFromUrl(today: string): Promise<string[]> {
 }
 
 /** Whoever the /ooo screen's own store says is out today. */
-async function oooFromStore(): Promise<string[]> {
-  return namesOn(await readEntries(), oooToday());
+async function oooFromStore(day: string = oooToday()): Promise<string[]> {
+  return namesOn(await readEntries(), day);
 }
 
 /**
@@ -215,10 +242,11 @@ async function oooFromStore(): Promise<string[]> {
  * suppresses the others, and every source failing leaves "nobody is out",
  * which is the safe default the board already assumed.
  */
-async function fetchOOO(): Promise<string[]> {
-  const today = azTodayISO();
+async function fetchOOO(day?: string): Promise<string[]> {
+  // A replayed past day (lib/rollup.ts replayBoard) asks about that day; the live board, today.
+  const today = day || azTodayISO();
   const jobs: Promise<string[]>[] = [];
-  if (storeConfigured()) jobs.push(oooFromStore());
+  if (storeConfigured()) jobs.push(oooFromStore(today));
   if (OOO_SHEET_ID) jobs.push(oooFromSheet(Number(today.replace(/-/g, ""))));
   if (OOO_URL) jobs.push(oooFromUrl(today));
   if (jobs.length === 0) return [];
