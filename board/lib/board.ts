@@ -18,7 +18,7 @@ export const BOARDS: Record<Channel, { title: string; goal: number }> = {
 // redistributed; Reese Rogers went to HOUSE and Brian Sherrill left the company.
 const TEAMS: Record<string, { channel: Channel; aes: string[] }> = {
   "Cash Flow Commanders": { channel: "wholesale", aes: ["Matthew Cefalo","John Oliveri","Paul Goodwin","Robert Morton","Zia Hasso","Michael Blaschuk","Dalton Phillips","William Boucher","Kyle Archibald","Israel Lee","Michael Baek"] },
-  "Cash Flow Cowboys": { channel: "wholesale", aes: ["John Giordano","Francisco Cueto","Keir Buettner","Kyle Bilby","Kyle Holmes","Paul Gallegos","Reginald Peterson","Tyler Bilby","Djimon Colbert","Joseph Marino","Emilio Lemus"] },
+  "Cash Flow Cowboys": { channel: "wholesale", aes: ["John Giordano","Francisco Cueto","Keir Buettner","Kyle Bilby","Kyle Holmes","Paul Gallegos","Reginald Peterson","Tyler Bilby","Djimon Colbert","Joseph Marino","Emilio Lemus","David Moc"] },
   "CTC Crusaders": { channel: "wholesale", aes: ["Adam Martin","Andrew Nwaoko","Bryce Welker","Caleb Sherrill","Ryan Matyniak","Benjamin Martin","Logan Kincade","Mari Woods","Jackson Miles"] },
   "Lien Kings": { channel: "wholesale", aes: ["Eric Ferguson","Alfredo Sanchez","Christopher Nish","Cody Aadland","Dylan Bray","John Carnino","Myles Taylor","Waleed Smith","Gregory Ward","Jacob Andrew","Kyle Shanahan","Max Essley"] },
   "Bone Crushers": { channel: "wholesale", aes: ["Da'Shann Austin","Johnny Salmons","Owen Wakeman","Sonny Haskins"] },
