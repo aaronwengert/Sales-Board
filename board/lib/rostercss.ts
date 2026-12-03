@@ -59,4 +59,13 @@ export const ROSTER_CSS = OOO_CSS + `
   .rs-pill{min-width:44px;padding:9px 6px}
   .rs-pill.gone{min-width:48px}
 }
+
+/* Start date. Sits between the name and the rank pills; a native date input so
+   a phone offers its own picker rather than asking anyone to type a format. */
+.rs-start{display:flex;align-items:center;gap:7px;flex:0 0 auto;margin-right:10px}
+.rs-start > span{font-size:10px;font-weight:700;letter-spacing:.7px;color:var(--muted)}
+.rs-start input{font:inherit;font-size:13px;padding:6px 8px;border:1px solid var(--line);
+  border-radius:8px;background:#fff;color:var(--ink)}
+.rs-start input:disabled{opacity:.45}
+.rs-row.left .rs-start{opacity:.45}
 `;

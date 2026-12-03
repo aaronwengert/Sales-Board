@@ -30,6 +30,19 @@ const TICKETS = process.env.TICKETS_FOLDER_ID || "1BUT5Qxv4LNX-tGSJ5JTgfYB-baQbK
 //
 // All three sources are merged, not ranked — see fetchOOO below. Each is
 // independent, so leaving one unset simply drops it from the union.
+// ROSTER_URL is the projections app again: set it to
+// https://<projections host>/api/roster and ROSTER_KEY to the same value as
+// that deployment's. It serves { added: [{ name, team, started }] } — the AEs
+// sales managers have put on their own teams there.
+//
+// Additive only, by design, and the fallback is the point: if this is unset,
+// down, slow or wrong, the board falls back to the roster in board.ts and the
+// only thing lost is the newest hires. It can never remove an AE, because
+// removing one does not just drop a row — it subtracts that person's whole
+// book from the team and company totals.
+const ROSTER_URL = process.env.ROSTER_URL || "";
+const ROSTER_KEY = process.env.ROSTER_KEY || "";
+
 const OOO_SHEET_ID = process.env.OOO_SHEET_ID || "";
 const OOO_URL = process.env.OOO_URL || "";
 const OOO_KEY = process.env.OOO_KEY || "";
@@ -222,6 +235,47 @@ async function oooFromUrl(today: string): Promise<string[]> {
   return Array.isArray(j?.ooo) ? j.ooo.filter((n: any) => typeof n === "string") : [];
 }
 
+/**
+ * AEs added in Mission Control: { added: [{ name, team, started? }] }.
+ *
+ * Returns [] on any failure, which is the right behaviour — the board keeps
+ * the roster it has — but says so first, for the same reason the OOO feed
+ * does: a wrong key returns 401 and would otherwise be indistinguishable from
+ * "no one has been added", and could sit undetected for months.
+ */
+async function addedFromUrl(): Promise<Array<{ name: string; team: string; started?: string }>> {
+  try {
+    const res = await fetch(ROSTER_URL, {
+      headers: ROSTER_KEY ? { "x-api-key": ROSTER_KEY } : {},
+      cache: "no-store",
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) {
+      console.warn(
+        `[roster] projections feed returned ${res.status} ${res.statusText} — ` +
+          `nobody added from it, board.ts roster used as-is. 401 means ` +
+          `ROSTER_KEY here does not match the projections deployment.`
+      );
+      return [];
+    }
+    const j: any = await res.json();
+    const list = Array.isArray(j?.added) ? j.added : [];
+    // Shape-check here so computeBoard receives something it can trust; it
+    // still validates team and spelling itself.
+    return list
+      .filter((a: any) => a && typeof a.name === "string" && typeof a.team === "string")
+      .map((a: any) => ({
+        name: a.name,
+        team: a.team,
+        started: typeof a.started === "string" ? a.started : undefined,
+      }))
+      .slice(0, 200);
+  } catch (err) {
+    console.warn(`[roster] projections feed unreachable (${err}) — board.ts roster used as-is.`);
+    return [];
+  }
+}
+
 /** Whoever the /ooo screen's own store says is out today. */
 async function oooFromStore(day: string = oooToday()): Promise<string[]> {
   return namesOn(await readEntries(), day);
@@ -275,7 +329,7 @@ async function fetchOOO(day?: string): Promise<string[]> {
 function emptyBoard(channel: Channel): BoardData {
   const cfg = BOARDS[channel];
   return {
-    rows: [], today: {}, mtd: {}, tix: {}, tixTotal: 0, dashAEs: [], roles: {}, noTierAEs: [], newAEs: [], titleAEs: {}, housePipeByTeam: {}, exemptAEs: [], stage: {}, teamManagers: {}, oooAEs: [], callsPending: true, tixPending: true,
+    rows: [], today: {}, mtd: {}, tix: {}, tixTotal: 0, dashAEs: [], roles: {}, noTierAEs: [], newAEs: [], unmatchedAEs: [], titleAEs: {}, housePipeByTeam: {}, exemptAEs: [], stage: {}, teamManagers: {}, oooAEs: [], callsPending: true, tixPending: true,
     kpi: { pipeline: 0, pipeLocked: 0, pipeUnlocked: 0, lockedPct: 0, pipeSoft: 0, pipeStale: 0, pipeStaleN: 0, funded: 0, fundedUnits: 0, goalElig: 0, ctc: 0, ctcUnits: 0, fundedCtc: 0, docCheckToday: 0, uwToday: 0, subsToday: 0 },
     updatedLabel: "—",
     callsUpdatedLabel: "—",
@@ -287,8 +341,9 @@ export async function getBoard(channel: Channel = "wholesale"): Promise<BoardDat
   const EMPTY = emptyBoard(channel);
   if (!hasCreds()) return { ...EMPTY, error: "no-credentials" };
   try {
-    const [prodFiles, callFiles, ticketFiles, ooo, roster] = await Promise.all([
+    const [prodFiles, callFiles, ticketFiles, ooo, roster, added] = await Promise.all([
       listCsvs(POWERBI), listCsvs(CALLS), listCsvs(TICKETS), fetchOOO(), readRoster(),
+      ROSTER_URL ? addedFromUrl() : Promise.resolve([]),
     ]);
     // Newest production CSV that actually contains the Sales Board header.
     let prodCsv = "", prodFile: DFile | null = null;
@@ -335,7 +390,7 @@ export async function getBoard(channel: Channel = "wholesale"): Promise<BoardDat
       if (hasRows(text)) { ticketsCsv = text; tixIsToday = true; break; }    // today's newest file with data
     }
 
-    return computeBoard(prodCsv, callsCsv, callsIsToday, azTimeLabel(prodFile.modifiedTime), callsLabel, channel, ticketsCsv, tixIsToday, ooo, { titles: roster.titles, departed: Object.keys(roster.departed) });
+    return computeBoard(prodCsv, callsCsv, callsIsToday, azTimeLabel(prodFile.modifiedTime), callsLabel, channel, ticketsCsv, tixIsToday, ooo, { titles: roster.titles, departed: Object.keys(roster.departed), started: roster.started, added });
   } catch (e: any) {
     return { ...EMPTY, error: e?.message || String(e) };
   }

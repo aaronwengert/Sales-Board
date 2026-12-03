@@ -87,7 +87,7 @@ function isHouse(ae: string) { return HOUSE.has(norm(ae)); }
 // GOAL_EXEMPT — TODAY data stays live on their row, but they are excluded
 //   from the goal % math the same way.
 const GOAL_DASH = new Set(["eric ferguson","adam martin","matthew cefalo","john giordano"]);
-const GOAL_EXEMPT = new Set(["joseph marino"]);
+const GOAL_EXEMPT = new Set<string>([]);
 
 // Why a GOAL_DASH row is exempt, in the person's own words rather than the
 // board's. The TODAY group prints this instead of the daily numbers, which
@@ -125,6 +125,7 @@ const NEW_DAYS = 180;
  *  is why the hand-kept list below it had people on it who started in spring.
  */
 const STARTED: Record<string, string> = {
+  "david moc": "2026-11-01",
   "max essley": "2026-10-01",
   "emilio lemus": "2026-10-01",
   "kyle archibald": "2026-10-01",
@@ -258,6 +259,11 @@ export function rosterByTeam(channel: Channel = "wholesale"): { team: string; ae
 
 // Shared roster/name helpers for the reporting engine (lib/report.ts).
 export const roster = { norm, nkey, canon, teamFor, chanFor, counts, retired, isFormer, isHouse, mdy, TEAMS };
+/** Start dates that live in this file, keyed by norm(). The /roster screen
+ *  shows these when its own store has no override, so the field always
+ *  displays the date actually in force rather than looking blank for someone
+ *  who plainly has one. */
+export const STARTED_IN_CODE: Record<string, string> = { ...STARTED };
 
 function money(s: string) { const n = parseFloat((s || "").replace(/[^0-9.\-]/g, "")); return isFinite(n) ? n : 0; }
 function mdy(s: string): { m: number; d: number; y: number } | null {
@@ -287,6 +293,10 @@ export type BoardData = {
   noTierAEs: string[];
   /** Rows new enough that their numbers carry a NEW tag. */
   newAEs: string[];
+  /** AE names in the production export that match no team — a typo in a name
+   *  added by a manager, or a hire nobody has added. Their loans are counting
+   *  toward no AE and no team. Biggest first, capped at 20. Normally empty. */
+  unmatchedAEs: Array<{ name: string; loans: number; amount: number }>;
   /** Pipeline belonging to housed reps, by the team they were on. Has no row
    *  of its own anywhere; the daily email folds it back into that team's total
    *  and labels it unassigned. */
@@ -343,6 +353,27 @@ export function computeBoard(prodCsv: string, callsCsv: string | null, callsIsTo
    *  that is not on the roster is dropped, so a stale entry can never invent a
    *  row. Each AE holds at most one rank. */
   titles?: Record<string, string>;
+  /** AEs added in Mission Control, where sales managers build their own teams.
+   *
+   *  ADDITIVE ONLY, and that is the whole safety story. This can put someone on
+   *  the board but it can never take anyone off: the names in TEAMS above are
+   *  the floor. A roster feed that is down, misconfigured or returns nonsense
+   *  therefore costs the most recent hires and nothing else — it cannot quietly
+   *  delete an AE, which would not merely drop a row but subtract their whole
+   *  book from the team and company totals (see counts()).
+   *
+   *  An entry whose team is not already in TEAMS is ignored: teams are
+   *  structural — they carry a channel and a goal — and stay in code. A name
+   *  already on the roster is ignored too, so code always wins over the feed.
+   *  `started` is an Arizona YYYY-MM-DD and drives the NEW badge exactly as the
+   *  STARTED map does, including taking itself off after 180 days. */
+  added?: Array<{ name: string; team: string; started?: string }>;
+  /** Start dates set on the /roster screen: display name -> Arizona
+   *  YYYY-MM-DD. Takes precedence over the STARTED map in this file, so a date
+   *  entered on the screen corrects a wrong one in code without a deploy. The
+   *  NEW badge and the unshaded pipeline both run 180 days from it and retire
+   *  themselves, exactly as they do for a date written here. */
+  started?: Record<string, string>;
   /** AEs marked as having left, from the /roster screen's store. Treated
    *  exactly like a declared house account: no row, but every dollar on their
    *  files keeps counting. Matched loosely and ignored unless the name is on
@@ -358,6 +389,70 @@ export function computeBoard(prodCsv: string, callsCsv: string | null, callsIsTo
   const HOUSED = new Set<string>([...HOUSE]);
   for (const n of opts.departed || []) { const k = norm(n); if (k) HOUSED.add(k); }
   const housed = (ae: string) => HOUSED.has(norm(ae));
+
+  // Mission Control's additions, resolved once into request-scoped maps.
+  //
+  // Deliberately NOT merged into NAME2TEAM / NAME2DISPLAY. Those are built once
+  // at module load, and a warm serverless instance serves many requests from
+  // one module — mutating them here would leak one request's roster into the
+  // next, which on this code path means leaking it into the company totals.
+  const ADD_TEAM = new Map<string, string>();
+  const ADD_DISPLAY = new Map<string, string>();
+  const ADD_STARTED = new Map<string, string>();
+  for (const a of opts.added || []) {
+    const disp = String(a?.name || "").trim();
+    const team = String(a?.team || "").trim();
+    const k = disp ? nkey(disp) : "";
+    if (!k) continue;
+    if (NAME2TEAM[k]) continue;              // already in code; code wins
+    if (!(team in TEAMS)) continue;          // unknown team: teams stay in code
+    ADD_TEAM.set(k, team);
+    ADD_DISPLAY.set(k, disp);
+    const d = typeof a?.started === "string" ? a.started.trim() : "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d)) ADD_STARTED.set(k, d);
+  }
+
+  // Start dates from the /roster store, normalised once.
+  const STORE_STARTED = new Map<string, string>();
+  for (const [n, d] of Object.entries(opts.started || {})) {
+    const k = nkey(String(n || "").trim());
+    const v = String(d || "").trim();
+    if (k && /^\d{4}-\d{2}-\d{2}$/.test(v)) STORE_STARTED.set(k, v);
+  }
+
+  // Roster lookups that see both the code roster and this request's additions.
+  // Everything below uses these rather than the module-level originals.
+  const teamOf = (ae: string): string => NAME2TEAM[norm(ae)] || ADD_TEAM.get(nkey(ae)) || "";
+  const dispOf = (ae: string): string => NAME2DISPLAY[nkey(ae)] || ADD_DISPLAY.get(nkey(ae)) || ae;
+  const chanOf = (ae: string): Channel | "" => { const t = teamOf(ae); return t ? TEAM2CH[t] : ""; };
+  const countsOf = (ae: string, ch: Channel): boolean => {
+    if (retired(ae)) return false;
+    if (chanOf(ae) === ch) return true;
+    if (ch === "wholesale" && isFormer(ae)) return true;
+    return false;
+  };
+  /** When someone started, from whichever source has it: the /roster screen
+   *  first, then Mission Control's feed, then the STARTED map in this file. */
+  const startedOf = (ae: string): string | undefined => {
+    const k = nkey(ae);
+    return STORE_STARTED.get(k) || ADD_STARTED.get(k) || STARTED[norm(ae)];
+  };
+  /** NEW badge, honouring a date from any of those three sources. */
+  const newOf = (ae: string): boolean => {
+    if (ROLES[norm(ae)] || NOT_NEW.has(norm(ae))) return false;
+    const since = daysSinceAZ(startedOf(ae));
+    if (since !== null) return since < NEW_DAYS;
+    // No date anywhere: the hand-kept lists still answer, as isNewAE explains.
+    return NO_TIER_AES.has(norm(ae)) || NO_TIER_TEAMS.has(norm(teamOf(ae)));
+  };
+  const noTierOf = (ae: string): boolean => newOf(ae) || ROLES[norm(ae)] === "Sales Manager";
+
+  /** AE names in the production file that belong to nobody: no team in code and
+   *  none from the feed. Normally empty. A name here is either a new hire
+   *  nobody has added or a spelling that does not match the export, and either
+   *  way their loans are counting toward no AE and no team — which otherwise
+   *  looks like a slow month rather than a problem. */
+  const orphan: Record<string, { name: string; loans: number; amount: number }> = {};
 
   // Titles, normalised once so the per-row lookup below is a plain map read.
   const TITLE_BY_KEY = new Map<string, string>();
@@ -405,8 +500,8 @@ export function computeBoard(prodCsv: string, callsCsv: string | null, callsIsTo
   // [doc check, underwriting] entered today, per AE.
   const stage: Record<string, [number, number]> = {};
   const bump = (who: string, idx: 0 | 1) => {
-    const disp = canon(who);
-    if (!teamFor(disp)) return;            // not on the roster: dial only
+    const disp = dispOf(who);
+    if (!teamOf(disp)) return;            // not on the roster: dial only
     (stage[disp] = stage[disp] || [0, 0])[idx] += 1;
   };
   // Aging boundaries (rolling, Arizona). 30 days: soft-pipeline freshness
@@ -417,15 +512,22 @@ export function computeBoard(prodCsv: string, callsCsv: string | null, callsIsTo
   const cut60Key = cut60.getFullYear() * 10000 + (cut60.getMonth() + 1) * 100 + cut60.getDate();
 
   for (const r of rd) {
-    const name = canon((r["Lender Account Executive Name"] || "").trim());
+    const name = dispOf((r["Lender Account Executive Name"] || "").trim());
     if (!name || !(r["Loan Number"] || "").trim()) continue;
-    const wh = counts(name, channel);
+    const wh = countsOf(name, channel);
     const st = (r["Loan Status"] || "").trim().toLowerCase();
     const ch = (r["Loan Channel"] || "").trim().toLowerCase();
     const amt = money(r["Total Loan Amount"]);
     const fd = mdy(r["Funded Date"]);
     const locked = (r["Rate Locked Date"] || "").trim() !== "";
     const od = mdy(r["Opened Date"]);
+    // Belongs to nobody: not in TEAMS, not added by Mission Control, not a
+    // former AE. Recorded across every channel, because a name with no team at
+    // all is wrong on any board. Should always be empty.
+    if (!teamOf(name) && !isFormer(name)) {
+      const o = (orphan[norm(name)] ||= { name, loans: 0, amount: 0 });
+      o.loans += 1; o.amount += amt;
+    }
     // Channel gate: correspondent-channel loans don't count on a non-correspondent
     // board — not in the pipeline, not in On Deck, not in funded, not in subs.
     // Retail-channel loans by a wholesale AE DO count (they keep that
@@ -473,7 +575,7 @@ export function computeBoard(prodCsv: string, callsCsv: string | null, callsIsTo
       }
       if (inPipeAE) {
         a.pipe += amt;
-        if (isHoused) { const t = teamFor(name); if (t) housePipeByTeam[t] = (housePipeByTeam[t] || 0) + amt; }
+        if (isHoused) { const t = teamOf(name); if (t) housePipeByTeam[t] = (housePipeByTeam[t] || 0) + amt; }
         if (!locked) a.pipeUn += amt;
         // Idle bands for hard-pipeline loans: 30–59 days / 60+ days since the
         // last status change. Every loan reaching here is hard pipeline — the
@@ -511,6 +613,12 @@ export function computeBoard(prodCsv: string, callsCsv: string | null, callsIsTo
   for (const [, d] of Object.entries(TEAMS)) {
     if (d.channel === channel) for (const nm of d.aes) if (!retired(nm) && !housed(nm) && !GOAL_DASH.has(norm(nm))) A(nm);
   }
+  // …and the same for anyone Mission Control added, so a manager's new hire has
+  // a row from the moment they are entered rather than from their first loan.
+  for (const [k, team] of ADD_TEAM) {
+    const nm = ADD_DISPLAY.get(k) || k;
+    if (TEAM2CH[team] === channel && !retired(nm) && !housed(nm) && !GOAL_DASH.has(norm(nm))) A(nm);
+  }
 
   // Call activity → outbound calls + talk minutes per board AE.
   if (callsCsv) {
@@ -518,8 +626,22 @@ export function computeBoard(prodCsv: string, callsCsv: string | null, callsIsTo
     const byNorm: Record<string, [number, number]> = {};
     for (const r of parsed.data) {
       const n = nkey(r["User"] || "");
+      if (!n) continue;
       // Talk minutes = inbound + outbound (intra-PBX/internal excluded).
-      byNorm[n] = [parseInt(r["Outbound Calls"] || "0", 10) || 0, toMin(r["Outbound Call Duration"]) + toMin(r["Inbound Call Duration"])];
+      //
+      // ACCUMULATED, not assigned. The call report can carry a person more
+      // than once — a desk extension and a second entry for a mobile, often
+      // shouted in capitals with no extension — and both normalise to the same
+      // name. Assigning here meant the last row seen won, so a rep with 30
+      // outbound calls on their desk line and a stray 0-call mobile entry
+      // below it read as 0 on the board and in the email: no calls, no talk
+      // time, no status, with their real activity silently discarded. The
+      // tickets loop a few lines down has always summed; this one did not.
+      const prev = byNorm[n] || [0, 0];
+      byNorm[n] = [
+        prev[0] + (parseInt(r["Outbound Calls"] || "0", 10) || 0),
+        prev[1] + toMin(r["Outbound Call Duration"]) + toMin(r["Inbound Call Duration"]),
+      ];
     }
     for (const name of Object.keys(ae)) {
       const c = byNorm[nkey(name)];
@@ -547,7 +669,7 @@ export function computeBoard(prodCsv: string, callsCsv: string | null, callsIsTo
     // (excludes non-roster/system names like "Win Team").
     for (const nm in byNorm) {
       if (retired(nm) || housed(nm)) continue;
-      const t = NAME2TEAM[nm];
+      const t = NAME2TEAM[nm] || ADD_TEAM.get(nkey(nm)) || "";
       if ((t && TEAM2CH[t] === channel) || (channel === "wholesale" && nm in FORMER_TEAM)) tixTotal += byNorm[nm];
     }
   }
@@ -557,7 +679,7 @@ export function computeBoard(prodCsv: string, callsCsv: string | null, callsIsTo
   const rows: BoardData["rows"] = [];
   for (const [name, a] of Object.entries(ae)) {
     if (isFormer(name) && a.units === 0) continue;
-    const teamName = isFormer(name) ? `${FORMER_TEAM[norm(name)]} · former` : teamFor(name);
+    const teamName = isFormer(name) ? `${FORMER_TEAM[norm(name)]} · former` : teamOf(name);
     const avg = a.units ? a.fund / a.units : 0;
     const total = a.fund + a.ctc;
     rows.push([name, teamName, a.pipe, a.units, a.fund, Math.round(avg), a.ctc, total, a.ctcU, a.pipeUn, a.b30, a.b60, a.u0, a.u30, a.u60, a.k0, a.k30, a.k60]);
@@ -571,7 +693,7 @@ export function computeBoard(prodCsv: string, callsCsv: string | null, callsIsTo
   {
     const seen = new Set<string>();
     for (const raw of oooNames) {
-      const disp = canon(String(raw || "").trim());
+      const disp = dispOf(String(raw || "").trim());
       if (!disp) continue;
       const k = nkey(disp);
       if (seen.has(k)) continue;
@@ -590,8 +712,9 @@ export function computeBoard(prodCsv: string, callsCsv: string | null, callsIsTo
     tixTotal,
     dashAEs: [...GOAL_DASH].map((k) => NAME2DISPLAY[k] || k),
     roles: Object.fromEntries(Object.entries(ROLES).map(([k, v]) => [NAME2DISPLAY[k] || k, v])),
-    noTierAEs: rows.map((r) => r[0]).filter(noTier),
-    newAEs: rows.map((r) => r[0]).filter(isNewAE),
+    noTierAEs: rows.map((r) => r[0]).filter(noTierOf),
+    newAEs: rows.map((r) => r[0]).filter(newOf),
+    unmatchedAEs: Object.values(orphan).sort((a, b) => b.amount - a.amount).slice(0, 20),
     housePipeByTeam,
     titleAEs: Object.fromEntries(
       rows.map((r) => r[0])

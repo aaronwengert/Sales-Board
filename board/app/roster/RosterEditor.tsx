@@ -26,10 +26,15 @@ function keyedStr(m: Record<string, string>) {
 }
 
 export function RosterEditor({
-  initial, initialDeparted, groups, configured, tokenVar, savedBy, savedAt, today,
+  initial, initialDeparted, initialStarted, startedInCode, groups, configured, tokenVar, savedBy, savedAt, today,
 }: {
   initial: Record<string, Title>;
   initialDeparted: Record<string, string>;
+  /** Start dates held in the store — the ones this screen can change. */
+  initialStarted: Record<string, string>;
+  /** Start dates living in board.ts, keyed by normalised name, shown when the
+   *  store has no override of its own. */
+  startedInCode: Record<string, string>;
   groups: Group[];
   configured: boolean;
   tokenVar?: string;
@@ -44,6 +49,8 @@ export function RosterEditor({
   const [sel, setSel] = useState<Map<string, Title>>(() => keyed(initial));
   const [savedGone, setSavedGone] = useState<Record<string, string>>(initialDeparted);
   const [gone, setGone] = useState<Map<string, string>>(() => keyedStr(initialDeparted));
+  const [savedStart, setSavedStart] = useState<Record<string, string>>(initialStarted);
+  const [start, setStart] = useState<Map<string, string>>(() => keyedStr(initialStarted));
   const [by, setBy] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -51,6 +58,9 @@ export function RosterEditor({
 
   const savedKeys = useMemo(() => keyed(saved), [saved]);
   const goneKeys = useMemo(() => keyedStr(savedGone), [savedGone]);
+  const startKeys = useMemo(() => keyedStr(savedStart), [savedStart]);
+  /** The date in force: the store's override if set, else board.ts's. */
+  const effectiveStart = (k: string) => start.get(k) ?? startedInCode[k] ?? "";
 
   // What would change on save, named rather than counted — "3 changes" tells
   // you less than seeing which three.
@@ -63,12 +73,14 @@ export function RosterEditor({
       // A rank change on someone who has left changes nothing anyone can see,
       // so it is not worth listing as a pending change.
       if (leftNow) continue;
+      const sWas = startKeys.get(k) ?? "", sNow = start.get(k) ?? "";
+      if (sWas !== sNow) list.push(`${n} started ${sNow || "cleared"}`);
       const was = savedKeys.get(k), now = sel.get(k);
       if (was === now) continue;
       list.push(`${n} ${was || "AE"} → ${now || "AE"}`);
     }
     return list;
-  }, [sel, savedKeys, gone, goneKeys, groups]);
+  }, [sel, savedKeys, gone, goneKeys, start, startKeys, groups]);
 
   const counts = useMemo(() => {
     const c: Record<string, number> = { SR: 0, AVP: 0 };
@@ -99,24 +111,38 @@ export function RosterEditor({
     });
   }
 
+  /** Clearing the field removes the store's override and falls back to
+   *  whatever board.ts holds for that person. */
+  function setStarted(n: string, v: string) {
+    setOk(""); setErr("");
+    setStart((prev) => {
+      const next = new Map(prev), k = key(n);
+      if (v) next.set(k, v); else next.delete(k);
+      return next;
+    });
+  }
+
   async function save() {
     setBusy(true); setErr(""); setOk("");
     // Send roster spellings, not the normalised keys: the board matches
     // loosely, but the stored document should stay readable.
     const titles: Record<string, Title> = {};
     const departed: Record<string, string> = {};
+    const started: Record<string, string> = {};
     for (const g of groups) for (const n of g.aes) {
       const k = key(n);
       const t = sel.get(k);
       if (t) titles[n] = t;
       const d = gone.get(k);
       if (d !== undefined) departed[n] = d || today;
+      const sd = start.get(k);
+      if (sd) started[n] = sd;
     }
     try {
       const res = await fetch("/api/roster", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ titles, departed, by: by.trim() || undefined }),
+        body: JSON.stringify({ titles, departed, started, by: by.trim() || undefined }),
       });
       const j = await res.json();
       if (!res.ok || !j.ok) { setErr(j?.error || "Could not save. Try again."); return; }
@@ -124,6 +150,8 @@ export function RosterEditor({
       setSel(keyed(j.titles || {}));
       setSavedGone(j.departed || {});
       setGone(keyedStr(j.departed || {}));
+      setSavedStart(j.started || {});
+      setStart(keyedStr(j.started || {}));
       const left = Object.keys(j.departed || {}).length;
       const ranked = Object.keys(j.titles || {}).length;
       setOk(`Saved — the board picks this up on its next refresh. ${ranked} ranked`
@@ -202,6 +230,15 @@ export function RosterEditor({
                       ? <span className="rs-was">{left ? "OFF THE BOARD" : "BACK ON"}</span>
                       : (!left && now !== was && <span className="rs-was">{was || "AE"} → {now || "AE"}</span>)}
                   </span>
+                  <label className="rs-start" title={`Start date for ${n} — drives NEW and the unshaded pipeline for 180 days`}>
+                    <span>STARTED</span>
+                    <input
+                      type="date"
+                      value={effectiveStart(k)}
+                      disabled={busy || left}
+                      onChange={(e) => setStarted(n, e.target.value)}
+                    />
+                  </label>
                   <span className="rs-seg" role="group" aria-label={`Rank for ${n}`}>
                     {TITLES.map((t) => (
                       <button

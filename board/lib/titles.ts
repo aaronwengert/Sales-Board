@@ -54,6 +54,12 @@ export type TitleDoc = {
    *  keeps counting, exactly like a declared house account. The date is kept
    *  so the screen can say when, not because the board reads it. */
   departed: Record<string, string>;
+  /** AE display name → the Arizona date they started, YYYY-MM-DD. Drives the
+   *  NEW badge and the unshaded pipeline for 180 days, then retires itself.
+   *  Overrides the STARTED map in board.ts, so a wrong date in code can be
+   *  corrected from the screen. Unlike `departed`, a key with no valid date is
+   *  meaningless here and is dropped rather than kept. */
+  started: Record<string, string>;
   /** Who last saved the list, and when — the audit line on /roster. */
   by?: string;
   at?: string;
@@ -71,7 +77,7 @@ const PATHNAME = "board/titles.json";
 // this is never consulted again.
 const LEGACY_PATHNAME = "board/senior.json";
 
-const EMPTY: TitleDoc = { titles: {}, departed: {} };
+const EMPTY: TitleDoc = { titles: {}, departed: {}, started: {} };
 
 function isTitle(v: any): v is Title {
   return v === "SR" || v === "AVP";
@@ -117,7 +123,7 @@ export async function writeTitles(doc: TitleDoc): Promise<boolean> {
   const auth = blobAuth();
   if (!auth) return false;
   try {
-    const body: TitleDoc = { titles: clean(doc.titles), departed: cleanDates(doc.departed), by: doc.by, at: doc.at };
+    const body: TitleDoc = { titles: clean(doc.titles), departed: cleanDates(doc.departed), started: cleanStarts(doc.started), by: doc.by, at: doc.at };
     await put(PATHNAME, JSON.stringify(body), {
       access: "private",
       ...auth,
@@ -139,18 +145,31 @@ export async function writeTitles(doc: TitleDoc): Promise<boolean> {
  *  never silently empties the list; the next save rewrites it in the current
  *  shape. A bare array is accepted for the same reason. */
 function parse(j: any): TitleDoc {
-  if (Array.isArray(j)) return { titles: fromNames(j), departed: {} };
+  if (Array.isArray(j)) return { titles: fromNames(j), departed: {}, started: {} };
   if (!j || typeof j !== "object") return EMPTY;
   const by = typeof j.by === "string" ? j.by : undefined;
   const at = typeof j.at === "string" ? j.at : undefined;
   const departed = cleanDates(j.departed);
+  const started = cleanStarts(j.started);
   if (j.titles && typeof j.titles === "object" && !Array.isArray(j.titles)) {
-    return { titles: clean(j.titles), departed, by, at };
+    return { titles: clean(j.titles), departed, started, by, at };
   }
   if (Array.isArray(j.names)) {
-    return { titles: fromNames(j.names), departed, by, at };
+    return { titles: fromNames(j.names), departed, started, by, at };
   }
   return EMPTY;
+}
+
+/** Like cleanDates, but a start date with no usable value is not a fact about
+ *  anyone, so the entry is dropped instead of kept with an empty string. */
+function cleanStarts(map: any): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!map || typeof map !== "object" || Array.isArray(map)) return out;
+  for (const [k, v] of Object.entries(map)) {
+    const n = (k || "").trim();
+    if (n && typeof v === "string" && DATE_RE.test(v)) out[n] = v;
+  }
+  return out;
 }
 
 function fromNames(names: any[]): Record<string, Title> {

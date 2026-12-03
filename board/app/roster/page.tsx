@@ -1,6 +1,6 @@
 import { readRoster, storeConfigured } from "@/lib/titles";
 import { authMode, azToday } from "@/lib/ooo";
-import { rosterByTeam, TEAM_MANAGERS } from "@/lib/board";
+import { rosterByTeam, TEAM_MANAGERS, STARTED_IN_CODE } from "@/lib/board";
 import { RosterEditor } from "./RosterEditor";
 import { ROSTER_CSS } from "@/lib/rostercss";
 
@@ -33,6 +33,8 @@ export default async function Page() {
       <RosterEditor
         initial={doc.titles}
         initialDeparted={doc.departed}
+        initialStarted={doc.started}
+        startedInCode={STARTED_IN_CODE}
         today={azToday()}
         groups={rosterGroups()}
         configured={storeConfigured()}

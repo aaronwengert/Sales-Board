@@ -71,6 +71,17 @@ export async function POST(req: Request) {
 
   // Departures go through the same roster gate as ranks: a name the board
   // does not draw cannot be marked as having left it.
+  const started: Record<string, string> = {};
+  for (const [rawName, rawDate] of Object.entries((body.started || {}) as Record<string, unknown>)) {
+    const name = String(rawName || "").trim();
+    const d = String(rawDate || "").trim();
+    // Only a real date means anything here, so anything else is dropped rather
+    // than stored blank — an unparseable start date would silently read as
+    // "no date on file" and switch tier shading straight back on.
+    if (!name || started[name] !== undefined) continue;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d)) started[name] = d;
+  }
+
   const departed: Record<string, string> = {};
   for (const [rawName, rawDate] of Object.entries((body.departed || {}) as Record<string, unknown>)) {
     const name = allowed.get(key(String(rawName || "")));
@@ -82,6 +93,7 @@ export async function POST(req: Request) {
   const doc = {
     titles,
     departed,
+    started,
     by: String(body?.by || "").slice(0, 60) || undefined,
     at: new Date().toISOString(),
   };
