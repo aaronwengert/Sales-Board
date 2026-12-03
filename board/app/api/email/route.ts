@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { readEmailCfg, writeEmailCfg, storeConfigured, addrs } from "@/lib/emailcfg";
+import { readEmailCfg, writeEmailCfg, emailManaged, storeConfigured, addrs } from "@/lib/emailcfg";
 import { pinToken, AUTH_COOKIE } from "@/lib/pin";
 
 export const dynamic = "force-dynamic";
@@ -65,6 +65,15 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   if (!(await authorized(req))) return DENIED;
+
+  // Decided in Mission Control once it has been switched over (lib/mcroster.ts):
+  // the board reads them from there, so a save here would change nothing.
+  if (await emailManaged()) {
+    return NextResponse.json(
+      { ok: false, error: "These are set in Mission Control now: Admin → Email → Sales Board emails." },
+      { status: 409 },
+    );
+  }
 
   if (!storeConfigured()) {
     return NextResponse.json(

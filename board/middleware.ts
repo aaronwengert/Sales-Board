@@ -17,8 +17,10 @@ import { pinToken, AUTH_COOKIE } from "@/lib/pin";
 // settings through it with the EMAIL_KEY header. That route checks the PIN
 // cookie OR that key on BOTH verbs — its GET returns recipient addresses, so
 // it must never be reachable unauthenticated. The /email PAGE stays gated here.
+// /api/mc-export likewise: Mission Control reads it, server to server, with the
+// METRICS_KEY header, to bring this board's roster in (app/api/mc-export).
 export const config = {
-  matcher: ["/((?!api/unlock|api/report|api/digest|api/metrics|api/email|unlock|_next/static|_next/image|favicon.ico|logo.png).*)"],
+  matcher: ["/((?!api/unlock|api/report|api/digest|api/metrics|api/mc-export|api/email|unlock|_next/static|_next/image|favicon.ico|logo.png).*)"],
 };
 
 export async function middleware(req: NextRequest) {

@@ -2,6 +2,7 @@ import Papa from "papaparse";
 import { google } from "googleapis";
 import { roster, type Channel } from "./board";
 
+import { syncRoster } from "./mcroster";
 // ─────────────────────────────────────────────────────────────
 //  Activity reporting engine — WTD / MTD / custom-range rollups.
 //
@@ -167,6 +168,7 @@ async function download(id: string): Promise<string> {
 
 export async function fetchReport(range: string, channel: Channel = "wholesale", from?: string, to?: string): Promise<Report> {
   const R = resolveRange(range, from, to);
+  await syncRoster();   // Mission Control's roster, if it is in charge (lib/mcroster.ts)
   const [prodFiles, callFiles, tixFiles] = await Promise.all([listAll(POWERBI, 50), listAll(CALLS), listAll(TICKETS)]);
 
   // Newest sales file with the real header.

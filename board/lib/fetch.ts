@@ -2,7 +2,8 @@ import { google } from "googleapis";
 import Papa from "papaparse";
 import { readEntries, namesOn, azToday as oooToday, storeConfigured } from "./ooo";
 import { readRoster } from "./titles";
-import { computeBoard, BOARDS, type BoardData, type Channel } from "./board";
+import { syncRoster } from "./mcroster";
+import { computeBoard, roster as rosterNames, BOARDS, type BoardData, type Channel } from "./board";
 
 const POWERBI = process.env.POWERBI_FOLDER_ID || "1kNFwyV5Jn-JNtlKdXph2KoWFwwX_A5yk";
 const CALLS = process.env.CALL_REPORTS_FOLDER_ID || "16al-d-n0hlYV_X84pj74ChMR-b-b5nYJ";
@@ -337,10 +338,20 @@ function emptyBoard(channel: Channel): BoardData {
   };
 }
 
+/** The entries of a /roster map that belong to somebody on the Retail board. */
+function retailOnly<T>(m: Record<string, T>): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const [n, v] of Object.entries(m || {})) if (rosterNames.chanFor(n) === "retail") out[n] = v;
+  return out;
+}
+
 export async function getBoard(channel: Channel = "wholesale"): Promise<BoardData> {
   const EMPTY = emptyBoard(channel);
   if (!hasCreds()) return { ...EMPTY, error: "no-credentials" };
   try {
+    // Mission Control's roster first (lib/mcroster.ts): everything below reads
+    // the roster, and this is what decides which one. Never throws.
+    const mc = await syncRoster();
     const [prodFiles, callFiles, ticketFiles, ooo, roster, added] = await Promise.all([
       listCsvs(POWERBI), listCsvs(CALLS), listCsvs(TICKETS), fetchOOO(), readRoster(),
       ROSTER_URL ? addedFromUrl() : Promise.resolve([]),
@@ -390,7 +401,11 @@ export async function getBoard(channel: Channel = "wholesale"): Promise<BoardDat
       if (hasRows(text)) { ticketsCsv = text; tixIsToday = true; break; }    // today's newest file with data
     }
 
-    return computeBoard(prodCsv, callsCsv, callsIsToday, azTimeLabel(prodFile.modifiedTime), callsLabel, channel, ticketsCsv, tixIsToday, ooo, { titles: roster.titles, departed: Object.keys(roster.departed), started: roster.started, added });
+    return computeBoard(prodCsv, callsCsv, callsIsToday, azTimeLabel(prodFile.modifiedTime), callsLabel, channel, ticketsCsv, tixIsToday, ooo, mc.live
+      // Titles, last days and start dates come from Mission Control once it is
+      // in charge — for the boards it manages. Retail's are still /roster's.
+      ? { titles: { ...retailOnly(roster.titles), ...mc.titles }, departed: [...Object.keys(retailOnly(roster.departed)), ...mc.departed], started: retailOnly(roster.started), added }
+      : { titles: roster.titles, departed: Object.keys(roster.departed), started: roster.started, added });
   } catch (e: any) {
     return { ...EMPTY, error: e?.message || String(e) };
   }

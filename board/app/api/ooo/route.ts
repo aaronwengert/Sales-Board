@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { readEntries, writeEntries, prune, azToday, storeConfigured, type OOOEntry } from "@/lib/ooo";
 import { rosterByTeam } from "@/lib/board";
+import { syncRoster } from "@/lib/mcroster";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +28,7 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  await syncRoster();   // the names that may be marked out are the roster's
   if (!storeConfigured()) {
     return NextResponse.json(
       { ok: false, error: "No Blob store connected. Create one in Vercel and link it to this project." },

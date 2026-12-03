@@ -21,6 +21,7 @@
 
 import { put, get } from "@vercel/blob";
 import { blobAuth, storeConfigured } from "./ooo";
+import { syncRoster } from "./mcroster";
 
 export { storeConfigured };
 
@@ -53,7 +54,29 @@ export const DEFAULT_HOURS = [10, 12, 15, 18];
 
 const EMPTY: EmailCfg = { daily: { to: [], hours: DEFAULT_HOURS }, weekly: { to: [] } };
 
-export async function readEmailCfg(): Promise<EmailCfg> {
+/** The settings in force. Once Mission Control has been switched over
+ *  (lib/mcroster.ts) the recipients and hours are the ones set there, on
+ *  Admin → Email; `last` stays this board's own record. `own: true` reads
+ *  only what this board's /email screen saved — the hand-over uses that. */
+export async function readEmailCfg(opts: { own?: boolean } = {}): Promise<EmailCfg> {
+  const mine = await readOwn();
+  if (opts.own) return mine;
+  const mc = await syncRoster();
+  if (!mc.live || !mc.email) return mine;
+  return clean({
+    ...mine,
+    daily: { to: mc.email.daily.to, hours: mc.email.daily.hours },
+    weekly: { to: mc.email.weekly.to },
+  });
+}
+
+/** True when Mission Control decides these settings, not this board's screen. */
+export async function emailManaged(): Promise<boolean> {
+  const mc = await syncRoster();
+  return mc.live && !!mc.email;
+}
+
+async function readOwn(): Promise<EmailCfg> {
   const auth = blobAuth();
   if (!auth) return EMPTY;
   try {

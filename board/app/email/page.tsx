@@ -1,4 +1,4 @@
-import { readEmailCfg, storeConfigured } from "@/lib/emailcfg";
+import { readEmailCfg, emailManaged, storeConfigured } from "@/lib/emailcfg";
 import { authMode } from "@/lib/ooo";
 import { EmailEditor } from "./EmailEditor";
 import { EMAIL_CSS } from "@/lib/emailcss";
@@ -20,10 +20,15 @@ function fallbackTo(): string[] {
 
 // Sits behind the same PIN gate as the board (middleware.ts).
 export default async function Page() {
-  const cfg = await readEmailCfg();
+  const [cfg, managed] = [await readEmailCfg(), await emailManaged()];
   return (
     <>
       <style dangerouslySetInnerHTML={{ __html: EMAIL_CSS }} />
+      {managed && (
+        <p style={{ maxWidth: 760, margin: "18px auto 0", padding: "12px 16px", border: "1px solid #e3d3ad", borderRadius: 10, background: "#f6efe0", color: "#3b3632", font: "400 14px/1.5 'Helvetica Neue', Helvetica, Arial, sans-serif" }}>
+          Who gets these emails and when is set in Mission Control now &mdash; Admin &rarr; Email &rarr; Sales Board emails. What is shown below is what is in force; changes made here are not saved.
+        </p>
+      )}
       <EmailEditor
         initial={cfg}
         configured={storeConfigured()}

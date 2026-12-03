@@ -22,6 +22,7 @@
 // printed that evening, which is the thing week-to-date has to agree with.
 
 import { computeBoard, type BoardData, type Channel } from "./board";
+import { syncRoster } from "./mcroster";
 import { digestTeams } from "./digest";
 import type { DayRoll, WeekTeam, WeekAE } from "./weekly";
 import { readEntries, namesOn } from "./ooo";
@@ -209,6 +210,7 @@ export function mergeTeams(week: WeekTeam[], day: WeekTeam[]): WeekTeam[] {
 export async function rollRange(from: string, to: string, channel: Channel = "wholesale"): Promise<{ days: DayRoll[]; teams: WeekTeam[] }> {
   const days = businessDays(from, to);
   if (!days.length) return { days: [], teams: [] };
+  await syncRoster();   // Mission Control's roster, if it is in charge (lib/mcroster.ts)
 
   const [prodFiles, callFiles, tixFiles, oooEntries] = await Promise.all([
     listAllCsvs(FOLDERS.prod),
@@ -305,6 +307,7 @@ export function rangeLabel(from: string, to: string): string {
  *  A missing calls or tickets file is NOT null — the board comes back with
  *  callsPending / tixPending set, so the caller can tell a gap from a zero. */
 export async function replayBoard(day: string, channel: Channel = "wholesale"): Promise<BoardData | null> {
+  const mc = await syncRoster();   // Mission Control's roster, if it is in charge (lib/mcroster.ts)
   const [prodFiles, callFiles, tixFiles, ooo, roster] = await Promise.all([
     listCsvsOn(FOLDERS.prod, day),
     listCsvsOn(FOLDERS.calls, day),
@@ -327,8 +330,12 @@ export async function replayBoard(day: string, channel: Channel = "wholesale"): 
   const departed = Object.entries(roster.departed || {})
     .filter(([, on]) => !on || String(on) <= day)
     .map(([name]) => name);
+  // Once Mission Control is in charge, its titles and last days are added to
+  // the ones /roster holds. /roster's stay in play for Retail; a name
+  // Mission Control manages reads the same from either.
+  if (mc.live) for (const [name, on] of Object.entries(mc.lastDays)) if (on <= day && !departed.includes(name)) departed.push(name);
   return computeBoard(
     prodCsv, callsCsv, !!callsCsv, "replay", "replay", channel, tixOk ? tixCsv : null, tixOk, ooo,
-    { asOf: azNoon(day), titles: roster.titles || {}, departed },
+    { asOf: azNoon(day), titles: mc.live ? { ...(roster.titles || {}), ...mc.titles } : roster.titles || {}, departed },
   );
 }

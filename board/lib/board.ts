@@ -209,12 +209,135 @@ function nkey(s: string) { const n = norm(s); return ALIAS[n] || n; }
 const NAME2TEAM: Record<string, string> = {};
 const NAME2DISPLAY: Record<string, string> = {};
 const TEAM2CH: Record<string, Channel> = {};
-for (const [t, d] of Object.entries(TEAMS)) { TEAM2CH[t] = d.channel; for (const a of d.aes) { NAME2TEAM[norm(a)] = t; NAME2DISPLAY[norm(a)] = a; } }
-// Every alias resolves to the same team and spelling as its canonical name.
-for (const [variant, canonical] of Object.entries(ALIAS)) {
-  if (NAME2TEAM[canonical]) NAME2TEAM[variant] = NAME2TEAM[canonical];
-  if (NAME2DISPLAY[canonical]) NAME2DISPLAY[variant] = NAME2DISPLAY[canonical];
+/** Rebuild the three lookups from TEAMS and ALIAS. Run once at load, and again
+ *  whenever the roster is replaced (applyRoster below). */
+function reindex() {
+  for (const m of [NAME2TEAM, NAME2DISPLAY, TEAM2CH] as Record<string, unknown>[]) for (const k of Object.keys(m)) delete m[k];
+  for (const [t, d] of Object.entries(TEAMS)) { TEAM2CH[t] = d.channel; for (const a of d.aes) { NAME2TEAM[norm(a)] = t; NAME2DISPLAY[norm(a)] = a; } }
+  // Every alias resolves to the same team and spelling as its canonical name.
+  for (const [variant, canonical] of Object.entries(ALIAS)) {
+    if (NAME2TEAM[canonical]) NAME2TEAM[variant] = NAME2TEAM[canonical];
+    if (NAME2DISPLAY[canonical]) NAME2DISPLAY[variant] = NAME2DISPLAY[canonical];
+  }
 }
+reindex();
+
+// ─────────────────────────────────────────────────────────────
+//  The roster can come from Mission Control (lib/mcroster.ts).
+//
+//  Everything above is the BUILT-IN roster: what the board used before
+//  Mission Control became the source, and what it falls back to if it has
+//  never managed to read Mission Control's. applyRoster() swaps the wholesale
+//  and correspondent halves of it for what Mission Control publishes, in
+//  place, so every function in this file keeps reading the same names.
+//
+//  Left alone on purpose: the Retail team (not managed there yet), FORMER_TEAM
+//  and RETIRE (people whose team is gone, and removals already in the past).
+//
+//  ON CHANGING THE MODULE'S OWN ROSTER. computeBoard's `added` option (below)
+//  deliberately does not touch these maps, because what it carries is one
+//  request's input. This is different in kind: it is THE roster, the same for
+//  every request, replaced whole and in one synchronous step — so there is no
+//  half-applied state for another request to see, and nothing of one request's
+//  that could leak into the next. The safety that `added` gets from being
+//  additive, this gets from three other things: the document says `live` only
+//  after an admin has brought this board's own roster in and switched over;
+//  a read that fails keeps the last roster read (lib/mcroster.ts); and one
+//  click in Mission Control hands the board back to the lists above.
+// ─────────────────────────────────────────────────────────────
+const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
+const BUILTIN = {
+  TEAMS: clone(TEAMS), TEAM_MANAGERS: { ...TEAM_MANAGERS }, HOUSE: [...HOUSE], GOAL_DASH: [...GOAL_DASH],
+  GOAL_EXEMPT: [...GOAL_EXEMPT], ROLES: { ...ROLES }, NO_TIER_TEAMS: [...NO_TIER_TEAMS], NO_TIER_AES: [...NO_TIER_AES],
+  NOT_NEW: [...NOT_NEW], STARTED: { ...STARTED }, ALIAS: { ...ALIAS },
+};
+function refill<T>(target: Record<string, T>, from: Record<string, T>) {
+  for (const k of Object.keys(target)) delete target[k];
+  Object.assign(target, clone(from));
+}
+function reset(target: Set<string>, from: Iterable<string>) { target.clear(); for (const v of from) target.add(v); }
+
+/** The built-in roster, exactly as written above — what Mission Control
+ *  brings in once (app/api/mc-export). Never affected by applyRoster. */
+export function builtinRoster() {
+  return {
+    teams: clone(BUILTIN.TEAMS), managers: { ...BUILTIN.TEAM_MANAGERS }, house: [...BUILTIN.HOUSE], dash: [...BUILTIN.GOAL_DASH],
+    exempt: [...BUILTIN.GOAL_EXEMPT], noTierTeams: [...BUILTIN.NO_TIER_TEAMS], noTierAes: [...BUILTIN.NO_TIER_AES],
+    notNew: [...BUILTIN.NOT_NEW], started: { ...BUILTIN.STARTED }, alias: { ...BUILTIN.ALIAS }, retire: { ...RETIRE },
+  };
+}
+
+export type McRoster = {
+  teams: {
+    team: string; channel: Channel; manager: string | null;
+    people: { name: string; also: string[]; as: "ae" | "manager" | "exempt" | "house"; started: string | null; colorsOff: boolean }[];
+  }[];
+};
+
+let appliedSig = "builtin";
+/** Use Mission Control's roster (or, with null, go back to the built-in one).
+ *  Cheap to call on every request: it does nothing when nothing changed. */
+export function applyRoster(mc: McRoster | null) {
+  const sig = mc ? JSON.stringify(mc) : "builtin";
+  if (sig === appliedSig) return;
+  if (mc) mc = clone(mc);
+  refill(TEAMS, BUILTIN.TEAMS); refill(TEAM_MANAGERS, BUILTIN.TEAM_MANAGERS); refill(ROLES, BUILTIN.ROLES);
+  refill(STARTED, BUILTIN.STARTED); refill(ALIAS, BUILTIN.ALIAS);
+  reset(HOUSE, BUILTIN.HOUSE); reset(GOAL_DASH, BUILTIN.GOAL_DASH); reset(GOAL_EXEMPT, BUILTIN.GOAL_EXEMPT);
+  reset(NO_TIER_TEAMS, BUILTIN.NO_TIER_TEAMS); reset(NO_TIER_AES, BUILTIN.NO_TIER_AES); reset(NOT_NEW, BUILTIN.NOT_NEW);
+  if (mc) {
+    // Mission Control owns these two boards outright.
+    const owned = new Set<Channel>(["wholesale", "correspondent"]);
+    for (const [t, d] of Object.entries(TEAMS)) if (owned.has(d.channel)) { delete TEAMS[t]; delete TEAM_MANAGERS[t]; }
+    const named = new Set<string>();
+    // The start date, or failing that "pipeline colors off", is the whole of
+    // what makes a row NEW now — both arrive per person.
+    for (const k of Object.keys(STARTED)) delete STARTED[k];
+    for (const k of Object.keys(ROLES)) delete ROLES[k];
+    GOAL_DASH.clear(); GOAL_EXEMPT.clear(); NO_TIER_TEAMS.clear(); NO_TIER_AES.clear(); NOT_NEW.clear();
+    // Same order as before wherever a team or a name already had a place —
+    // rows with nothing on them yet are drawn in roster order, and a board
+    // that reshuffles itself the day it changes source looks broken.
+    const teamAt = (n: string) => { const i = Object.keys(BUILTIN.TEAMS).indexOf(n); return i < 0 ? 1e6 : i; };
+    const feedTeams = mc.teams.filter((t) => owned.has(t.channel) && t.team).sort((a, b) => teamAt(a.team) - teamAt(b.team));
+    const kept = Object.entries(TEAMS);
+    for (const k of Object.keys(TEAMS)) delete TEAMS[k];
+    const place = (n: string) => { const all = [...new Set([...Object.keys(BUILTIN.TEAMS), ...feedTeams.map((t) => t.team)])]; return all.indexOf(n); };
+    const slots: [number, string, { channel: Channel; aes: string[] }][] = kept.map(([n, d]) => [place(n), n, d]);
+    for (const t of feedTeams) {
+      const was = (BUILTIN.TEAMS[t.team]?.aes || []).map(norm);
+      const at = (n: string) => { const i = was.indexOf(norm(n)); return i < 0 ? 1e6 : i; };
+      t.people = t.people.map((p, i) => ({ p, i })).sort((a, b) => at(a.p.name) - at(b.p.name) || a.i - b.i).map((x) => x.p);
+      slots.push([place(t.team), t.team, { channel: t.channel, aes: t.people.map((p) => p.name) }]);
+    }
+    for (const [, n, d] of slots.sort((a, b) => a[0] - b[0])) TEAMS[n] = d;
+    for (const t of feedTeams) {
+      if (t.manager) TEAM_MANAGERS[t.team] = t.manager;
+      for (const p of t.people) {
+        const k = norm(p.name);
+        named.add(k);
+        if (p.as === "house") HOUSE.add(k);
+        if (p.as === "manager") { GOAL_DASH.add(k); ROLES[k] = "Sales Manager"; }
+        if (p.as === "exempt") GOAL_EXEMPT.add(k);
+        if (p.started) STARTED[k] = p.started;
+        if (p.colorsOff) NO_TIER_AES.add(k);
+        for (const a of p.also || []) { const v = norm(a); if (v && v !== k) ALIAS[v] = k; }
+      }
+    }
+    // A built-in house name Mission Control now lists is Mission Control's to
+    // decide; one it doesn't list (a team long gone) stays housed.
+    for (const k of BUILTIN.HOUSE) if (named.has(k)) {
+      const p = mc.teams.flatMap((t) => t.people).find((x) => norm(x.name) === k);
+      if (p && p.as !== "house") HOUSE.delete(k);
+    }
+  }
+  // Lists that are handed to the page keep the order they always had.
+  const inOrder = (set: Set<string>, was: string[]) => { const cur = [...set]; reset(set, [...was.filter((k) => cur.includes(k)), ...cur.filter((k) => !was.includes(k))]); };
+  inOrder(GOAL_DASH, BUILTIN.GOAL_DASH); inOrder(GOAL_EXEMPT, BUILTIN.GOAL_EXEMPT);
+  reindex();
+  appliedSig = sig;
+}
+
 function teamFor(ae: string) { return NAME2TEAM[norm(ae)] || ""; }
 // Canonical display spelling: the production export sometimes drops punctuation
 // (e.g. "DaShann Austin" vs the roster's "Da'Shann Austin") or uses a name
